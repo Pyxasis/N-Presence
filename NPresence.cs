@@ -1,0 +1,602 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Pipes;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using System.Web.Script.Serialization;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("N-Presence")]
+[assembly: AssemblyDescription("Lightweight custom Discord presence")]
+[assembly: AssemblyCompany("N-Presence Contributors")]
+[assembly: AssemblyProduct("N-Presence")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+
+namespace NPresence
+{
+    internal sealed class PresenceConfig
+    {
+        public string ApplicationId { get; set; }
+        public string Details { get; set; }
+        public string State { get; set; }
+        public string ButtonLabel { get; set; }
+        public string ButtonUrl { get; set; }
+        public string LargeImageKey { get; set; }
+        public string LargeImageText { get; set; }
+        public string SmallImageKey { get; set; }
+        public string SmallImageText { get; set; }
+        public int ActivityType { get; set; }
+        public bool StartWithWindows { get; set; }
+
+        public static PresenceConfig CreateDefault()
+        {
+            return new PresenceConfig
+            {
+                ApplicationId = "PASTE_YOUR_APPLICATION_ID",
+                Details = "",
+                State = "",
+                ButtonLabel = "",
+                ButtonUrl = "",
+                LargeImageKey = "",
+                LargeImageText = "",
+                SmallImageKey = "",
+                SmallImageText = "",
+                ActivityType = 0,
+                StartWithWindows = false
+            };
+        }
+    }
+
+    internal static class ConfigStore
+    {
+        internal static readonly string FilePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
+        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+
+        internal static PresenceConfig Load()
+        {
+            if (!File.Exists(FilePath))
+            {
+                PresenceConfig defaults = PresenceConfig.CreateDefault();
+                Save(defaults);
+                return defaults;
+            }
+
+            try
+            {
+                PresenceConfig value = Json.Deserialize<PresenceConfig>(File.ReadAllText(FilePath));
+                return value ?? PresenceConfig.CreateDefault();
+            }
+            catch
+            {
+                return PresenceConfig.CreateDefault();
+            }
+        }
+
+        internal static void Save(PresenceConfig config)
+        {
+            File.WriteAllText(FilePath, Json.Serialize(config));
+        }
+    }
+
+    internal sealed class DiscordIpcClient : IDisposable
+    {
+        private readonly object gate = new object();
+        private readonly AutoResetEvent changed = new AutoResetEvent(false);
+        private Thread worker;
+        private volatile bool running;
+        private volatile bool enabled;
+        private PresenceConfig config;
+        private NamedPipeClientStream pipe;
+        private string status = "Stopped";
+
+        internal string Status { get { return status; } }
+
+        internal DiscordIpcClient(PresenceConfig initialConfig)
+        {
+            config = initialConfig;
+            enabled = true;
+        }
+
+        internal void Start()
+        {
+            if (running) return;
+            running = true;
+            worker = new Thread(Work) { IsBackground = true, Name = "Discord IPC" };
+            worker.Start();
+        }
+
+        internal void SetEnabled(bool value)
+        {
+            enabled = value;
+            changed.Set();
+        }
+
+        internal void Update(PresenceConfig value)
+        {
+            lock (gate) config = value;
+            enabled = true;
+            changed.Set();
+        }
+
+        private void Work()
+        {
+            while (running)
+            {
+                if (!enabled)
+                {
+                    SetStatus("Stopped");
+                    changed.WaitOne(1000);
+                    continue;
+                }
+
+                PresenceConfig current;
+                lock (gate) current = config;
+                if (string.IsNullOrWhiteSpace(current.ApplicationId) || current.ApplicationId.Contains("PASTE_"))
+                {
+                    SetStatus("Setup required");
+                    changed.WaitOne(2000);
+                    continue;
+                }
+
+                try
+                {
+                    SetStatus("Connecting to Discord");
+                    pipe = Connect();
+                    SetStatus("Sending handshake");
+                    Send(0, Serialize(new Dictionary<string, object>
+                    {
+                        { "v", 1 },
+                        { "client_id", current.ApplicationId }
+                    }));
+                    SetStatus("Waiting for Discord READY");
+                    string ready = ReadFrame();
+                    if (ready.IndexOf("\"evt\":\"READY\"", StringComparison.Ordinal) < 0)
+                        throw new IOException("Discord did not return READY: " + ready);
+                    SendActivity(current, false);
+                    SetStatus("Publishing presence");
+                    string activityResult = ReadFrame();
+                    try
+                    {
+                        File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "last-response.json"), activityResult);
+                    }
+                    catch { }
+                    if (activityResult.IndexOf("\"evt\":\"ERROR\"", StringComparison.Ordinal) >= 0)
+                        throw new IOException("Discord rejected the activity: " + activityResult);
+                    SetStatus("Connected");
+
+                    while (running && enabled && pipe.IsConnected)
+                    {
+                        if (changed.WaitOne(15000)) break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SetStatus("Waiting for Discord: " + ex.Message);
+                    changed.WaitOne(5000);
+                }
+                finally
+                {
+                    ClosePipe();
+                }
+            }
+        }
+
+        private static NamedPipeClientStream Connect()
+        {
+            Exception lastError = null;
+            for (int i = 0; i < 10; i++)
+            {
+                NamedPipeClientStream candidate = new NamedPipeClientStream(".", "discord-ipc-" + i,
+                    PipeDirection.InOut, PipeOptions.Asynchronous);
+                try
+                {
+                    candidate.Connect(250);
+                    return candidate;
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex;
+                    candidate.Dispose();
+                }
+            }
+            throw lastError ?? new IOException("Discord IPC was not found.");
+        }
+
+        private void SetStatus(string value)
+        {
+            status = value;
+            try
+            {
+                File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "status.txt"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + value);
+            }
+            catch { }
+        }
+
+        private void SendActivity(PresenceConfig current, bool clear)
+        {
+            Dictionary<string, object> args = new Dictionary<string, object>();
+            args["pid"] = Process.GetCurrentProcess().Id;
+
+            if (clear)
+            {
+                args["activity"] = null;
+            }
+            else
+            {
+                Dictionary<string, object> activity = new Dictionary<string, object>();
+                activity["type"] = current.ActivityType;
+                if (!string.IsNullOrWhiteSpace(current.Details)) activity["details"] = current.Details;
+                if (!string.IsNullOrWhiteSpace(current.State)) activity["state"] = current.State;
+                activity["timestamps"] = new Dictionary<string, object>
+                {
+                    { "start", DateTimeOffset.UtcNow.ToUnixTimeSeconds() }
+                };
+
+                if (!string.IsNullOrWhiteSpace(current.LargeImageKey) || !string.IsNullOrWhiteSpace(current.SmallImageKey))
+                {
+                    Dictionary<string, object> assets = new Dictionary<string, object>();
+                    if (!string.IsNullOrWhiteSpace(current.LargeImageKey))
+                    {
+                        assets["large_image"] = current.LargeImageKey;
+                        if (!string.IsNullOrWhiteSpace(current.LargeImageText))
+                            assets["large_text"] = current.LargeImageText;
+                    }
+                    if (!string.IsNullOrWhiteSpace(current.SmallImageKey))
+                    {
+                        assets["small_image"] = current.SmallImageKey;
+                        if (!string.IsNullOrWhiteSpace(current.SmallImageText))
+                            assets["small_text"] = current.SmallImageText;
+                    }
+                    activity["assets"] = assets;
+                }
+
+                if (!string.IsNullOrWhiteSpace(current.ButtonLabel) && !string.IsNullOrWhiteSpace(current.ButtonUrl))
+                {
+                    activity["buttons"] = new object[]
+                    {
+                        new Dictionary<string, object>
+                        {
+                            { "label", current.ButtonLabel },
+                            { "url", current.ButtonUrl }
+                        }
+                    };
+                }
+                activity["instance"] = false;
+                args["activity"] = activity;
+            }
+
+            Send(1, Serialize(new Dictionary<string, object>
+            {
+                { "cmd", "SET_ACTIVITY" },
+                { "args", args },
+                { "nonce", Guid.NewGuid().ToString() }
+            }));
+        }
+
+        private static string Serialize(object value)
+        {
+            return new JavaScriptSerializer().Serialize(value);
+        }
+
+        private void Send(int opcode, string json)
+        {
+            byte[] payload = Encoding.UTF8.GetBytes(json);
+            byte[] header = new byte[8];
+            Buffer.BlockCopy(BitConverter.GetBytes(opcode), 0, header, 0, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(payload.Length), 0, header, 4, 4);
+            pipe.Write(header, 0, header.Length);
+            pipe.Write(payload, 0, payload.Length);
+            pipe.Flush();
+        }
+
+        private string ReadFrame()
+        {
+            byte[] header = ReadExactly(8);
+            int opcode = BitConverter.ToInt32(header, 0);
+            int length = BitConverter.ToInt32(header, 4);
+            if (opcode == 2) throw new IOException("Discord closed the RPC connection.");
+            if (length < 0 || length > 1024 * 1024) throw new IOException("Invalid Discord RPC frame.");
+            return Encoding.UTF8.GetString(ReadExactly(length));
+        }
+
+        private byte[] ReadExactly(int length)
+        {
+            byte[] result = new byte[length];
+            int offset = 0;
+            while (offset < length)
+            {
+                int count = pipe.Read(result, offset, length - offset);
+                if (count <= 0) throw new EndOfStreamException("Discord closed the RPC pipe.");
+                offset += count;
+            }
+            return result;
+        }
+
+        private void ClosePipe()
+        {
+            NamedPipeClientStream old = pipe;
+            pipe = null;
+            if (old == null) return;
+            try { old.Dispose(); } catch { }
+        }
+
+        public void Dispose()
+        {
+            running = false;
+            changed.Set();
+            if (worker != null && !worker.Join(1500)) worker.Interrupt();
+            ClosePipe();
+            changed.Dispose();
+        }
+    }
+
+    internal sealed class SettingsForm : Form
+    {
+        private readonly TextBox applicationId = NewTextBox();
+        private readonly TextBox details = NewTextBox();
+        private readonly TextBox state = NewTextBox();
+        private readonly TextBox buttonLabel = NewTextBox();
+        private readonly TextBox buttonUrl = NewTextBox();
+        private readonly TextBox imageKey = NewTextBox();
+        private readonly TextBox imageText = NewTextBox();
+        private readonly CheckBox startWithWindows = new CheckBox { Text = "Start with Windows", AutoSize = true };
+
+        internal PresenceConfig Result { get; private set; }
+
+        internal SettingsForm(PresenceConfig config)
+        {
+            Text = "N-Presence Settings";
+            Icon = SystemIcons.Information;
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ClientSize = new Size(500, 425);
+            BackColor = Color.FromArgb(24, 25, 28);
+            ForeColor = Color.Gainsboro;
+            Font = new Font("Segoe UI", 9F);
+
+            Label title = new Label
+            {
+                Text = "N-PRESENCE",
+                Font = new Font("Segoe UI Semibold", 18F),
+                ForeColor = Color.FromArgb(114, 137, 218),
+                AutoSize = true,
+                Location = new Point(24, 18)
+            };
+            Label subtitle = new Label
+            {
+                Text = "A clean custom card for your Discord profile.",
+                ForeColor = Color.Silver,
+                AutoSize = true,
+                Location = new Point(27, 56)
+            };
+            Controls.Add(title);
+            Controls.Add(subtitle);
+
+            AddField("Discord Application ID", applicationId, 90);
+            AddField("Details", details, 137);
+            AddField("State", state, 184);
+            AddField("Button", buttonLabel, 231, 150);
+            buttonUrl.Location = new Point(190, 249);
+            buttonUrl.Size = new Size(282, 25);
+            Controls.Add(buttonUrl);
+            AddField("Large image asset key", imageKey, 278, 150);
+            imageText.Location = new Point(190, 296);
+            imageText.Size = new Size(282, 25);
+            Controls.Add(imageText);
+
+            startWithWindows.Location = new Point(28, 338);
+            Controls.Add(startWithWindows);
+
+            Button portal = NewButton("Developer Portal", 180, 370, 120);
+            portal.Click += delegate { Process.Start("https://discord.com/developers/applications"); };
+            Button save = NewButton("Save & Start", 308, 370, 164);
+            save.BackColor = Color.FromArgb(88, 101, 242);
+            save.Click += SaveClicked;
+            Controls.Add(portal);
+            Controls.Add(save);
+            AcceptButton = save;
+
+            applicationId.Text = config.ApplicationId;
+            details.Text = config.Details;
+            state.Text = config.State;
+            buttonLabel.Text = config.ButtonLabel;
+            buttonUrl.Text = config.ButtonUrl;
+            imageKey.Text = config.LargeImageKey;
+            imageText.Text = config.LargeImageText;
+            startWithWindows.Checked = config.StartWithWindows;
+        }
+
+        private static TextBox NewTextBox()
+        {
+            return new TextBox
+            {
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.FromArgb(40, 42, 47),
+                ForeColor = Color.White
+            };
+        }
+
+        private void AddField(string label, TextBox box, int y, int width)
+        {
+            Controls.Add(new Label { Text = label, AutoSize = true, Location = new Point(28, y) });
+            box.Location = new Point(28, y + 18);
+            box.Size = new Size(width, 25);
+            Controls.Add(box);
+        }
+
+        private void AddField(string label, TextBox box, int y)
+        {
+            AddField(label, box, y, 444);
+        }
+
+        private static Button NewButton(string text, int x, int y, int width)
+        {
+            return new Button
+            {
+                Text = text,
+                Location = new Point(x, y),
+                Size = new Size(width, 32),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(54, 57, 63),
+                ForeColor = Color.White,
+                UseVisualStyleBackColor = false
+            };
+        }
+
+        private void SaveClicked(object sender, EventArgs e)
+        {
+            ulong id;
+            if (!ulong.TryParse(applicationId.Text.Trim(), out id))
+            {
+                MessageBox.Show("Enter the numeric Application ID from Discord's Developer Portal.", "N-Presence",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            bool hasButtonLabel = !string.IsNullOrWhiteSpace(buttonLabel.Text);
+            bool hasButtonUrl = !string.IsNullOrWhiteSpace(buttonUrl.Text);
+            if (hasButtonLabel != hasButtonUrl)
+            {
+                MessageBox.Show("Enter both a button label and URL, or leave both blank.", "N-Presence",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            Uri url;
+            if (hasButtonUrl && (!Uri.TryCreate(buttonUrl.Text.Trim(), UriKind.Absolute, out url) ||
+                (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps)))
+            {
+                MessageBox.Show("Enter a valid http or https button URL.", "N-Presence",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            Result = new PresenceConfig
+            {
+                ApplicationId = applicationId.Text.Trim(),
+                Details = details.Text.Trim(),
+                State = state.Text.Trim(),
+                ButtonLabel = buttonLabel.Text.Trim(),
+                ButtonUrl = buttonUrl.Text.Trim(),
+                LargeImageKey = imageKey.Text.Trim(),
+                LargeImageText = imageText.Text.Trim(),
+                SmallImageKey = "",
+                SmallImageText = "",
+                ActivityType = 0,
+                StartWithWindows = startWithWindows.Checked
+            };
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+    }
+
+    internal sealed class TrayContext : ApplicationContext
+    {
+        private PresenceConfig config;
+        private readonly DiscordIpcClient client;
+        private readonly NotifyIcon tray;
+        private readonly ToolStripMenuItem statusItem;
+        private readonly ToolStripMenuItem toggleItem;
+        private readonly System.Windows.Forms.Timer timer;
+
+        internal TrayContext()
+        {
+            config = ConfigStore.Load();
+            client = new DiscordIpcClient(config);
+            statusItem = new ToolStripMenuItem("Status: starting...") { Enabled = false };
+            toggleItem = new ToolStripMenuItem("Stop presence");
+            toggleItem.Click += Toggle;
+
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.Items.Add(statusItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(toggleItem);
+            menu.Items.Add("Edit settings", null, delegate { ShowSettings(); });
+            menu.Items.Add("Open presence link", null, delegate
+            {
+                if (!string.IsNullOrWhiteSpace(config.ButtonUrl)) Process.Start(config.ButtonUrl);
+            });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Quit", null, delegate { ExitThread(); });
+
+            tray = new NotifyIcon
+            {
+                Icon = SystemIcons.Information,
+                Text = "N-Presence",
+                Visible = true,
+                ContextMenuStrip = menu
+            };
+            tray.DoubleClick += delegate { ShowSettings(); };
+
+            timer = new System.Windows.Forms.Timer { Interval = 1000 };
+            timer.Tick += delegate { statusItem.Text = "Status: " + client.Status; };
+            timer.Start();
+            client.Start();
+
+            if (config.ApplicationId.Contains("PASTE_")) ShowSettings();
+        }
+
+        private void Toggle(object sender, EventArgs e)
+        {
+            bool stopping = toggleItem.Text.StartsWith("Stop");
+            client.SetEnabled(!stopping);
+            toggleItem.Text = stopping ? "Start presence" : "Stop presence";
+        }
+
+        private void ShowSettings()
+        {
+            using (SettingsForm form = new SettingsForm(config))
+            {
+                if (form.ShowDialog() != DialogResult.OK) return;
+                config = form.Result;
+                ConfigStore.Save(config);
+                SetStartup(config.StartWithWindows);
+                client.Update(config);
+                toggleItem.Text = "Stop presence";
+            }
+        }
+
+        private static void SetStartup(bool enabled)
+        {
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+            {
+                if (enabled)
+                    key.SetValue("N-Presence", "\"" + Application.ExecutablePath + "\"");
+                else
+                    key.DeleteValue("N-Presence", false);
+            }
+        }
+
+        protected override void ExitThreadCore()
+        {
+            timer.Stop();
+            client.Dispose();
+            tray.Visible = false;
+            tray.Dispose();
+            base.ExitThreadCore();
+        }
+    }
+
+    internal static class Program
+    {
+        [STAThread]
+        private static void Main()
+        {
+            bool created;
+            using (Mutex mutex = new Mutex(true, "N-Presence-SingleInstance", out created))
+            {
+                if (!created) return;
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new TrayContext());
+            }
+        }
+    }
+}
