@@ -15,8 +15,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Lightweight custom Discord presence")]
 [assembly: AssemblyCompany("N-Presence Contributors")]
 [assembly: AssemblyProduct("N-Presence")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace NPresence
 {
@@ -27,6 +27,8 @@ namespace NPresence
         public string State { get; set; }
         public string ButtonLabel { get; set; }
         public string ButtonUrl { get; set; }
+        public string Button2Label { get; set; }
+        public string Button2Url { get; set; }
         public string LargeImageKey { get; set; }
         public string LargeImageText { get; set; }
         public string SmallImageKey { get; set; }
@@ -43,6 +45,8 @@ namespace NPresence
                 State = "",
                 ButtonLabel = "",
                 ButtonUrl = "",
+                Button2Label = "",
+                Button2Url = "",
                 LargeImageKey = "",
                 LargeImageText = "",
                 SmallImageKey = "",
@@ -257,17 +261,24 @@ namespace NPresence
                     activity["assets"] = assets;
                 }
 
+                List<object> buttons = new List<object>();
                 if (!string.IsNullOrWhiteSpace(current.ButtonLabel) && !string.IsNullOrWhiteSpace(current.ButtonUrl))
                 {
-                    activity["buttons"] = new object[]
+                    buttons.Add(new Dictionary<string, object>
                     {
-                        new Dictionary<string, object>
-                        {
-                            { "label", current.ButtonLabel },
-                            { "url", current.ButtonUrl }
-                        }
-                    };
+                        { "label", current.ButtonLabel },
+                        { "url", current.ButtonUrl }
+                    });
                 }
+                if (!string.IsNullOrWhiteSpace(current.Button2Label) && !string.IsNullOrWhiteSpace(current.Button2Url))
+                {
+                    buttons.Add(new Dictionary<string, object>
+                    {
+                        { "label", current.Button2Label },
+                        { "url", current.Button2Url }
+                    });
+                }
+                if (buttons.Count > 0) activity["buttons"] = buttons.ToArray();
                 activity["instance"] = false;
                 args["activity"] = activity;
             }
@@ -344,6 +355,8 @@ namespace NPresence
         private readonly TextBox state = NewTextBox();
         private readonly TextBox buttonLabel = NewTextBox();
         private readonly TextBox buttonUrl = NewTextBox();
+        private readonly TextBox button2Label = NewTextBox();
+        private readonly TextBox button2Url = NewTextBox();
         private readonly TextBox imageKey = NewTextBox();
         private readonly TextBox imageText = NewTextBox();
         private readonly CheckBox startWithWindows = new CheckBox { Text = "Start with Windows", AutoSize = true };
@@ -358,7 +371,7 @@ namespace NPresence
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(500, 425);
+            ClientSize = new Size(500, 465);
             BackColor = Color.FromArgb(24, 25, 28);
             ForeColor = Color.Gainsboro;
             Font = new Font("Segoe UI", 9F);
@@ -384,21 +397,27 @@ namespace NPresence
             AddField("Discord Application ID", applicationId, 90);
             AddField("Details", details, 137);
             AddField("State", state, 184);
-            AddField("Button", buttonLabel, 231, 150);
+            AddField("Button 1 label", buttonLabel, 231, 150);
+            Controls.Add(new Label { Text = "Button 1 URL", AutoSize = true, Location = new Point(190, 231) });
             buttonUrl.Location = new Point(190, 249);
             buttonUrl.Size = new Size(282, 25);
             Controls.Add(buttonUrl);
-            AddField("Large image asset key", imageKey, 278, 150);
-            imageText.Location = new Point(190, 296);
+            AddField("Button 2 label", button2Label, 278, 150);
+            Controls.Add(new Label { Text = "Button 2 URL", AutoSize = true, Location = new Point(190, 278) });
+            button2Url.Location = new Point(190, 296);
+            button2Url.Size = new Size(282, 25);
+            Controls.Add(button2Url);
+            AddField("Large image asset key", imageKey, 325, 150);
+            imageText.Location = new Point(190, 343);
             imageText.Size = new Size(282, 25);
             Controls.Add(imageText);
 
-            startWithWindows.Location = new Point(28, 338);
+            startWithWindows.Location = new Point(28, 385);
             Controls.Add(startWithWindows);
 
-            Button portal = NewButton("Developer Portal", 180, 370, 120);
+            Button portal = NewButton("Developer Portal", 180, 417, 120);
             portal.Click += delegate { Process.Start("https://discord.com/developers/applications"); };
-            Button save = NewButton("Save & Start", 308, 370, 164);
+            Button save = NewButton("Save & Start", 308, 417, 164);
             save.BackColor = Color.FromArgb(88, 101, 242);
             save.Click += SaveClicked;
             Controls.Add(portal);
@@ -410,6 +429,8 @@ namespace NPresence
             state.Text = config.State;
             buttonLabel.Text = config.ButtonLabel;
             buttonUrl.Text = config.ButtonUrl;
+            button2Label.Text = config.Button2Label;
+            button2Url.Text = config.Button2Url;
             imageKey.Text = config.LargeImageKey;
             imageText.Text = config.LargeImageText;
             startWithWindows.Checked = config.StartWithWindows;
@@ -461,22 +482,8 @@ namespace NPresence
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            bool hasButtonLabel = !string.IsNullOrWhiteSpace(buttonLabel.Text);
-            bool hasButtonUrl = !string.IsNullOrWhiteSpace(buttonUrl.Text);
-            if (hasButtonLabel != hasButtonUrl)
-            {
-                MessageBox.Show("Enter both a button label and URL, or leave both blank.", "N-Presence",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            Uri url;
-            if (hasButtonUrl && (!Uri.TryCreate(buttonUrl.Text.Trim(), UriKind.Absolute, out url) ||
-                (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps)))
-            {
-                MessageBox.Show("Enter a valid http or https button URL.", "N-Presence",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
+            if (!ValidateButton(buttonLabel, buttonUrl, "Button 1") ||
+                !ValidateButton(button2Label, button2Url, "Button 2")) return;
 
             Result = new PresenceConfig
             {
@@ -485,6 +492,8 @@ namespace NPresence
                 State = state.Text.Trim(),
                 ButtonLabel = buttonLabel.Text.Trim(),
                 ButtonUrl = buttonUrl.Text.Trim(),
+                Button2Label = button2Label.Text.Trim(),
+                Button2Url = button2Url.Text.Trim(),
                 LargeImageKey = imageKey.Text.Trim(),
                 LargeImageText = imageText.Text.Trim(),
                 SmallImageKey = "",
@@ -494,6 +503,27 @@ namespace NPresence
             };
             DialogResult = DialogResult.OK;
             Close();
+        }
+
+        private static bool ValidateButton(TextBox label, TextBox urlBox, string name)
+        {
+            bool hasLabel = !string.IsNullOrWhiteSpace(label.Text);
+            bool hasUrl = !string.IsNullOrWhiteSpace(urlBox.Text);
+            if (hasLabel != hasUrl)
+            {
+                MessageBox.Show("Enter both the label and URL for " + name + ", or leave both blank.", "N-Presence",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            Uri url;
+            if (hasUrl && (!Uri.TryCreate(urlBox.Text.Trim(), UriKind.Absolute, out url) ||
+                (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps)))
+            {
+                MessageBox.Show("Enter a valid http or https URL for " + name + ".", "N-Presence",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            return true;
         }
     }
 
@@ -521,7 +551,8 @@ namespace NPresence
             menu.Items.Add("Edit settings", null, delegate { ShowSettings(); });
             menu.Items.Add("Open presence link", null, delegate
             {
-                if (!string.IsNullOrWhiteSpace(config.ButtonUrl)) Process.Start(config.ButtonUrl);
+                string link = !string.IsNullOrWhiteSpace(config.ButtonUrl) ? config.ButtonUrl : config.Button2Url;
+                if (!string.IsNullOrWhiteSpace(link)) Process.Start(link);
             });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Quit", null, delegate { ExitThread(); });

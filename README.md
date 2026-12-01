@@ -10,7 +10,7 @@ A tiny Windows tray app for custom Discord Rich Presence.
 4. Open `N-Presence.exe` while the Discord desktop app is running.
 5. Paste the Application ID, fill in the text you want, and click **Save & Start**.
 
-The button is optional. To use it, enter both a label and a full `https://` URL.
+Both buttons are optional. For each button you want to use, enter its label and a full `https://` URL.
 
 ## Image
 
