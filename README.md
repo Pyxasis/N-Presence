@@ -10,15 +10,15 @@ A tiny Windows tray app for custom Discord Rich Presence.
 4. Open `N-Presence.exe` while the Discord desktop app is running.
 5. Paste the Application ID, fill in the text you want, and click **Save & Start**.
 
-Both buttons are optional. For each button you want to use, enter its label and a full `https://` URL.
+The default activity is **Playing Building N-Presence**, with **C# · Windows tools** as its state. Both profile buttons are optional. For each button you want to use, enter its label and a full `https://` URL.
 
 ## Image
 
-Upload an image in your application's Rich Presence assets. Enter its asset name in **Large image asset key**. Leave the image fields blank if you do not want one.
+Upload an image in your application's Rich Presence assets. Enter its asset name in **Large image asset key** and optional hover text. Leave the image fields blank if you do not want artwork.
 
 ## Tray menu
 
-Right-click the tray icon to stop or start the presence, edit the settings, open your configured link, or quit. Double-click it to open the settings window.
+Right-click the tray icon to stop or start the presence, edit the settings, open your configured link, or quit. Double-click it to open the settings window. The elapsed activity timer remains steady when the app reconnects or republishes its activity.
 
 Buttons may not appear when you view your own profile. Check from another account to see what other users see.
 

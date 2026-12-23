@@ -41,8 +41,8 @@ namespace NPresence
             return new PresenceConfig
             {
                 ApplicationId = "PASTE_YOUR_APPLICATION_ID",
-                Details = "",
-                State = "",
+                Details = "Building N-Presence",
+                State = "C# \u00B7 Windows tools",
                 ButtonLabel = "",
                 ButtonUrl = "",
                 Button2Label = "",
@@ -98,6 +98,7 @@ namespace NPresence
         private PresenceConfig config;
         private NamedPipeClientStream pipe;
         private string status = "Stopped";
+        private readonly long sessionStartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         internal string Status { get { return status; } }
 
@@ -240,7 +241,7 @@ namespace NPresence
                 if (!string.IsNullOrWhiteSpace(current.State)) activity["state"] = current.State;
                 activity["timestamps"] = new Dictionary<string, object>
                 {
-                    { "start", DateTimeOffset.UtcNow.ToUnixTimeSeconds() }
+                    { "start", sessionStartUnixSeconds }
                 };
 
                 if (!string.IsNullOrWhiteSpace(current.LargeImageKey) || !string.IsNullOrWhiteSpace(current.SmallImageKey))
@@ -371,53 +372,58 @@ namespace NPresence
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(500, 465);
-            BackColor = Color.FromArgb(24, 25, 28);
-            ForeColor = Color.Gainsboro;
+            ClientSize = new Size(540, 535);
+            BackColor = Color.FromArgb(30, 31, 36);
+            ForeColor = Color.FromArgb(232, 234, 237);
             Font = new Font("Segoe UI", 9F);
 
             Label title = new Label
             {
                 Text = "N-PRESENCE",
-                Font = new Font("Segoe UI Semibold", 18F),
-                ForeColor = Color.FromArgb(114, 137, 218),
+                Font = new Font("Segoe UI Semibold", 20F),
+                ForeColor = Color.FromArgb(139, 158, 255),
                 AutoSize = true,
                 Location = new Point(24, 18)
             };
             Label subtitle = new Label
             {
-                Text = "A clean custom card for your Discord profile.",
-                ForeColor = Color.Silver,
+                Text = "Your activity, at a glance.",
+                ForeColor = Color.FromArgb(166, 170, 179),
                 AutoSize = true,
                 Location = new Point(27, 56)
             };
             Controls.Add(title);
             Controls.Add(subtitle);
 
-            AddField("Discord Application ID", applicationId, 90);
-            AddField("Details", details, 137);
-            AddField("State", state, 184);
-            AddField("Button 1 label", buttonLabel, 231, 150);
-            Controls.Add(new Label { Text = "Button 1 URL", AutoSize = true, Location = new Point(190, 231) });
-            buttonUrl.Location = new Point(190, 249);
-            buttonUrl.Size = new Size(282, 25);
+            AddSection("DISCORD", 91);
+            AddField("Application ID", applicationId, 112);
+            AddSection("ACTIVITY", 163);
+            AddField("Details", details, 184);
+            AddField("State", state, 231);
+            AddSection("PROFILE BUTTONS", 278);
+            AddField("Button 1 label", buttonLabel, 299, 150);
+            Controls.Add(new Label { Text = "Button 1 URL", AutoSize = true, Location = new Point(190, 299), ForeColor = Color.FromArgb(166, 170, 179) });
+            buttonUrl.Location = new Point(190, 317);
+            buttonUrl.Size = new Size(322, 25);
             Controls.Add(buttonUrl);
-            AddField("Button 2 label", button2Label, 278, 150);
-            Controls.Add(new Label { Text = "Button 2 URL", AutoSize = true, Location = new Point(190, 278) });
-            button2Url.Location = new Point(190, 296);
-            button2Url.Size = new Size(282, 25);
+            AddField("Button 2 label", button2Label, 346, 150);
+            Controls.Add(new Label { Text = "Button 2 URL", AutoSize = true, Location = new Point(190, 346), ForeColor = Color.FromArgb(166, 170, 179) });
+            button2Url.Location = new Point(190, 364);
+            button2Url.Size = new Size(322, 25);
             Controls.Add(button2Url);
-            AddField("Large image asset key", imageKey, 325, 150);
-            imageText.Location = new Point(190, 343);
-            imageText.Size = new Size(282, 25);
+            AddSection("ARTWORK", 393);
+            AddField("Large image asset key", imageKey, 414, 220);
+            Controls.Add(new Label { Text = "Hover text", AutoSize = true, Location = new Point(272, 414), ForeColor = Color.FromArgb(166, 170, 179) });
+            imageText.Location = new Point(272, 432);
+            imageText.Size = new Size(240, 25);
             Controls.Add(imageText);
 
-            startWithWindows.Location = new Point(28, 385);
+            startWithWindows.Location = new Point(28, 470);
             Controls.Add(startWithWindows);
 
-            Button portal = NewButton("Developer Portal", 180, 417, 120);
+            Button portal = NewButton("Developer Portal", 220, 489, 132);
             portal.Click += delegate { Process.Start("https://discord.com/developers/applications"); };
-            Button save = NewButton("Save & Start", 308, 417, 164);
+            Button save = NewButton("Save & Start", 360, 489, 152);
             save.BackColor = Color.FromArgb(88, 101, 242);
             save.Click += SaveClicked;
             Controls.Add(portal);
@@ -441,14 +447,26 @@ namespace NPresence
             return new TextBox
             {
                 BorderStyle = BorderStyle.FixedSingle,
-                BackColor = Color.FromArgb(40, 42, 47),
+                BackColor = Color.FromArgb(43, 45, 51),
                 ForeColor = Color.White
             };
         }
 
+        private void AddSection(string text, int y)
+        {
+            Controls.Add(new Label
+            {
+                Text = text,
+                AutoSize = true,
+                Location = new Point(28, y),
+                ForeColor = Color.FromArgb(139, 158, 255),
+                Font = new Font("Segoe UI Semibold", 8.5F)
+            });
+        }
+
         private void AddField(string label, TextBox box, int y, int width)
         {
-            Controls.Add(new Label { Text = label, AutoSize = true, Location = new Point(28, y) });
+            Controls.Add(new Label { Text = label, AutoSize = true, Location = new Point(28, y), ForeColor = Color.FromArgb(166, 170, 179) });
             box.Location = new Point(28, y + 18);
             box.Size = new Size(width, 25);
             Controls.Add(box);
@@ -566,7 +584,7 @@ namespace NPresence
             };
             tray.DoubleClick += delegate { ShowSettings(); };
 
-            timer = new System.Windows.Forms.Timer { Interval = 1000 };
+            timer = new System.Windows.Forms.Timer { Interval = 5000 };
             timer.Tick += delegate { statusItem.Text = "Status: " + client.Status; };
             timer.Start();
             client.Start();
